@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "id": "praxis-dev.onedrive-panel",
+  "name": "OneDrive",
+  "version": "1.0.0",
+  "author": "Igor Chesnokov",
+  "license": "MIT",
+  "description": "OneDrive sync status, controls, and recent activity in the Omarchy bar, on top of the onedrive sync client.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "OneDrive",
+    "description": "See whether OneDrive is synced, sync now, pause or resume, open the folder, and browse recent activity.",
+    "category": "Files",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "refreshIntervalSec": 15,
+      "quotaLookup": true
+    },
+    "schema": [
+      {
+        "key": "refreshIntervalSec",
+        "type": "integer",
+        "label": "Refresh interval (seconds)",
+        "min": 5,
+        "max": 3600,
+        "step": 5,
+        "defaultValue": 15
+      },
+      {
+        "key": "quotaLookup",
+        "type": "boolean",
+        "label": "Measure progress in bytes (has the OneDrive client look up the drive's used space and the pending download size)",
+        "defaultValue": true
+      }
+    ]
+  }
+}
