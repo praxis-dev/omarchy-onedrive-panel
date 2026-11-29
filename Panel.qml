@@ -181,6 +181,7 @@ Panel {
             // reaches panel state through this item instead.
             readonly property bool ringVisible: root.hasCursorAt(0)
             readonly property string toggleHint: onedrive.active ? strings.t("turnOff") : strings.t("turnOn")
+            readonly property string lastSync: root.lastSyncText
             function focusSwitch() { root.setCursor(0) }
             function toggle() { onedrive.toggleActive() }
 
@@ -189,7 +190,6 @@ Panel {
               width: parent.width
               title: strings.t("title")
               meta: root.stateText
-              detail: root.lastSyncText
               foreground: root.foreground
               fontFamily: root.fontFamily
               iconOpacity: onedrive.active ? 1.0 : 0.5
@@ -203,20 +203,48 @@ Panel {
                 }
               }
 
+              // The last-sync pill sits beside the switch, as tall as its
+              // track, so the two read as one centered group.
               trailingControl: Component {
-                ToggleSwitch {
-                  id: powerSwitch
-                  checked: onedrive.active
-                  busy: onedrive.busy
-                  hasCursor: header.ringVisible
-                  foreground: hero.foreground
-                  onHovered: function(on) { if (on) header.focusSwitch() }
-                  onToggled: header.toggle()
+                Row {
+                  spacing: Style.space(6)
 
-                  PanelToolTip {
-                    visible: powerSwitch.containsMouse
-                    text: header.toggleHint
-                    fontFamily: hero.fontFamily
+                  BorderSurface {
+                    visible: header.lastSync !== ""
+                    anchors.verticalCenter: parent.verticalCenter
+                    implicitWidth: lastSyncLabel.implicitWidth + Style.space(16)
+                    implicitHeight: powerSwitch.trackHeight
+                    color: "transparent"
+                    borderSpec: Border.controlSpec("normal", hero.foreground, Commons.Color.accent)
+                    radius: Style.cornerRadius
+
+                    Text {
+                      textFormat: Text.PlainText
+                      id: lastSyncLabel
+                      anchors.centerIn: parent
+                      text: header.lastSync
+                      color: hero.dim
+                      font.family: hero.fontFamily
+                      font.pixelSize: Style.font.caption
+                      font.bold: true
+                    }
+                  }
+
+                  ToggleSwitch {
+                    id: powerSwitch
+                    anchors.verticalCenter: parent.verticalCenter
+                    checked: onedrive.active
+                    busy: onedrive.busy
+                    hasCursor: header.ringVisible
+                    foreground: hero.foreground
+                    onHovered: function(on) { if (on) header.focusSwitch() }
+                    onToggled: header.toggle()
+
+                    PanelToolTip {
+                      visible: powerSwitch.containsMouse
+                      text: header.toggleHint
+                      fontFamily: hero.fontFamily
+                    }
                   }
                 }
               }
