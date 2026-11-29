@@ -400,6 +400,10 @@ Panel {
                   color: root.foreground
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.icon
+                  // Icon glyphs are drawn wider or narrower than their advance,
+                  // so give them one fixed column and center them in it.
+                  Layout.preferredWidth: Style.font.icon
+                  horizontalAlignment: Text.AlignHCenter
                 }
 
                 Text {
@@ -660,6 +664,8 @@ Panel {
         color: row.glyphColor
         font.family: root.fontFamily
         font.pixelSize: Style.font.icon
+        Layout.preferredWidth: Style.font.icon
+        horizontalAlignment: Text.AlignHCenter
         Layout.alignment: Qt.AlignVCenter
       }
 
