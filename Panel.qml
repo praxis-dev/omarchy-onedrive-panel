@@ -62,8 +62,20 @@ Panel {
     if (!onedrive.authenticated) { onedrive.login(); return }
     if (cursorIndex === 0) onedrive.toggleActive()
     else if (cursorIndex === 1) onedrive.syncNow()
-    else if (cursorIndex === 2) onedrive.openFolder()
-    else onedrive.openItem(onedrive.activity[cursorIndex - fixedTargets])
+    else if (cursorIndex === 2) openFolder()
+    else openItem(onedrive.activity[cursorIndex - fixedTargets])
+  }
+
+  // The open panel holds keyboard focus, and a window that opens without
+  // focus stays hidden behind a fullscreen app. Close first.
+  function openFolder() {
+    root.close()
+    onedrive.openFolder()
+  }
+
+  function openItem(row) {
+    root.close()
+    onedrive.openItem(row)
   }
 
   function scrollCursorIntoView() {
@@ -124,7 +136,7 @@ Panel {
     active: root.problem
     dimmed: !onedrive.active
     onPressed: function(buttonCode) {
-      if (buttonCode === Qt.RightButton) onedrive.openFolder()
+      if (buttonCode === Qt.RightButton) root.openFolder()
       else if (buttonCode === Qt.MiddleButton) onedrive.syncNow()
       else root.toggle()
     }
@@ -152,7 +164,7 @@ Panel {
       onTextKey: function(t) {
         if (t === "r" || t === "R") onedrive.refresh()
         else if (t === "s" || t === "S") onedrive.syncNow()
-        else if (t === "o" || t === "O") onedrive.openFolder()
+        else if (t === "o" || t === "O") root.openFolder()
         else if (t === "p" || t === "P") onedrive.toggleActive()
       }
 
@@ -365,7 +377,7 @@ Panel {
               glyph: Model.GLYPHS.folder
               label: strings.t("openFolder")
               hint: onedrive.syncDir
-              onActivated: onedrive.openFolder()
+              onActivated: root.openFolder()
             }
           }
 
@@ -560,7 +572,7 @@ Panel {
                   glyphColor: modelData.ok === false ? root.urgent : root.foreground
                   label: modelData.name || strings.t("untitled")
                   hint: Model.activityMeta(modelData, onedrive.nowTs, strings.t, Commons.I18n.formatNumber)
-                  onActivated: onedrive.openItem(modelData)
+                  onActivated: root.openItem(modelData)
                 }
               }
             }
