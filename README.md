@@ -7,11 +7,13 @@ A bar widget for the [Omarchy](https://omarchy.org/) shell that shows what the
 - A step log of the current pass: checking, downloading, uploading, up to date
 - Progress in files and bytes, with an estimate of the time left
 - Pause, resume, sync now, open the folder, recent activity
-- A checkbox tree to choose which folders are kept on this computer; unticked
-  folders stay in OneDrive only
+- A checkbox tree of what your OneDrive holds, folders and files, to choose
+  what is kept on this computer; whatever is unticked stays in OneDrive only
+  and takes no space here
 
-The plugin only reads local state (systemd, the journal, the sync folder) and
-drives the client through `systemctl`. It makes no network requests of its own.
+The plugin reads local state (systemd, the journal, the sync folder) and
+drives the client through `systemctl`. Its one network request of its own is
+the folder listing for that tree: see [Folder selection](#folder-selection).
 
 ## Requirements
 
@@ -40,10 +42,20 @@ sync everything again.
 
 ## Folder selection
 
-Ticking folders writes the client's `sync_list` file and restarts the client
-with `--resync`, which the client requires after any filter change. The drive
-is re-read (several minutes on a large drive); files already on disk are not
-downloaded again. A hand-written `sync_list` is left alone.
+The tree is read from OneDrive itself, so a folder does not have to exist on
+this computer to be offered. For that the plugin asks Microsoft Graph for the
+contents of each folder you open, signed in with the refresh token the client
+saved in `~/.config/onedrive/`. It only lists folders; it never changes
+anything in OneDrive, never writes the refresh token, and keeps the short-lived
+access token in `$XDG_RUNTIME_DIR` only. The Microsoft national clouds
+(`azure_ad_endpoint`) are not supported for the listing.
+
+Ticking folders or single files writes the client's `sync_list` file and
+restarts the client with `--resync`, which the client requires after any filter
+change. The drive is re-read (several minutes on a large drive); files already
+on disk are not downloaded again. Unticking stops syncing an item; the copy
+already on this computer is left where it is. A hand-written `sync_list` is
+left alone.
 
 ## Development
 

@@ -270,8 +270,8 @@ function formatBytes(bytes, fmt) {
 }
 
 // ---- Folder selection -------------------------------------------------
-// A selection is { all, folders }: everything, or a list of folder paths
-// each standing for itself and all of its subfolders.
+// A selection is { all, folders, files }: everything, or a list of folder
+// paths, each standing for itself and everything in it, plus single files.
 
 var MAX_FOLDERS = 500
 
@@ -283,9 +283,20 @@ function folderPath(value) {
   return s
 }
 
+function pathList(value) {
+  var out = []
+  var list = Array.isArray(value) ? value : []
+  for (var i = 0; i < list.length && out.length < MAX_FOLDERS; i++) {
+    var p = folderPath(list[i])
+    if (p !== "") out.push(p)
+  }
+  return out
+}
+
 // The helper's `list` output, checked and bounded. { ok: false } if malformed.
+// `more` counts what a very large folder holds beyond the rows listed.
 function parseFolders(raw) {
-  var failed = { ok: false, parent: "", rows: [], all: true, folders: [], custom: false }
+  var failed = { ok: false, parent: "", rows: [], more: 0, all: true, folders: [], files: [], custom: false }
   var parsed
   try {
     parsed = JSON.parse(String(raw || ""))
@@ -296,20 +307,23 @@ function parseFolders(raw) {
   var parent = parsed.parent === "" ? "" : folderPath(parsed.parent)
   if (parsed.parent !== "" && parent === "") return failed
 
-  var out = { ok: true, parent: parent, rows: [], all: parsed.all === true, folders: [], custom: parsed.custom === true }
+  var out = {
+    ok: true, parent: parent, rows: [], more: count(parsed.more), all: parsed.all === true,
+    folders: pathList(parsed.folders), files: pathList(parsed.files), custom: parsed.custom === true
+  }
   var rows = Array.isArray(parsed.rows) ? parsed.rows : []
-  for (var i = 0; i < rows.length && out.rows.length < MAX_FOLDERS; i++) {
+  for (var i = 0; i < rows.length; i++) {
+    if (out.rows.length >= MAX_FOLDERS) { out.more += rows.length - i; break }
     var row = rows[i]
     var path = row && typeof row === "object" ? folderPath(row.path) : ""
     var name = row && typeof row === "object" ? text(row.name) : ""
     // A row must be a direct child of the folder that was asked for.
     if (path === "" || name === "" || path !== (parent === "" ? name : parent + "/" + name)) continue
-    out.rows.push({ path: path, name: name, hasChildren: row.hasChildren === true, selectable: row.selectable !== false })
-  }
-  var folders = Array.isArray(parsed.folders) ? parsed.folders : []
-  for (var j = 0; j < folders.length && out.folders.length < MAX_FOLDERS; j++) {
-    var f = folderPath(folders[j])
-    if (f !== "") out.folders.push(f)
+    var file = row.file === true
+    out.rows.push({
+      path: path, name: name, file: file, size: file ? count(row.size) : 0,
+      hasChildren: !file && row.hasChildren === true, selectable: row.selectable !== false
+    })
   }
   return out
 }
@@ -318,14 +332,20 @@ function isUnder(path, ancestor) {
   return path.length > ancestor.length && path.substring(0, ancestor.length + 1) === ancestor + "/"
 }
 
-// "checked" (synced with everything in it), "partial" (some subfolder is), or "unchecked".
+// "checked" (kept here, with everything in it), "partial" (something inside is), or "unchecked".
 function checkState(selection, path) {
   if (!selection || selection.all) return "checked"
   var partial = false
-  for (var i = 0; i < selection.folders.length; i++) {
-    var f = selection.folders[i]
-    if (f === path || isUnder(path, f)) return "checked"
-    if (isUnder(f, path)) partial = true
+  var folders = selection.folders || []
+  var files = selection.files || []
+  var i
+  for (i = 0; i < folders.length; i++) {
+    if (folders[i] === path || isUnder(path, folders[i])) return "checked"
+    if (isUnder(folders[i], path)) partial = true
+  }
+  for (i = 0; i < files.length; i++) {
+    if (files[i] === path) return "checked"
+    if (isUnder(files[i], path)) partial = true
   }
   return partial ? "partial" : "unchecked"
 }
@@ -341,25 +361,38 @@ function childPaths(children, parent) {
   return paths
 }
 
+// The paths known to be files: the loaded file rows and the files already selected.
+function filePaths(selection, children) {
+  var known = {}
+  var files = selection && selection.files ? selection.files : []
+  for (var i = 0; i < files.length; i++) known[files[i]] = true
+  for (var parent in children || {}) {
+    var rows = children[parent] || []
+    for (var j = 0; j < rows.length; j++) if (rows[j].file === true) known[rows[j].path] = true
+  }
+  return known
+}
+
 // The selection after clicking the box of `path`. `children` maps a folder
-// ("" is the root) to its loaded rows; it is what lets one subfolder be
-// unticked by listing its siblings instead.
+// ("" is the root) to its loaded rows; it is what lets one item be unticked
+// by listing its siblings instead.
 function toggleFolder(selection, path, children) {
   var all = !selection || selection.all === true
-  var folders = all ? childPaths(children, "") : selection.folders.slice()
-  var state = all ? "checked" : checkState({ all: false, folders: folders }, path)
+  var isFile = filePaths(selection, children)
+  var items = all ? childPaths(children, "") : (selection.folders || []).concat(selection.files || [])
+  var state = all ? "checked" : checkState(selection, path)
   var next = []
   var i
 
   if (state !== "checked") {
-    for (i = 0; i < folders.length; i++) if (!isUnder(folders[i], path)) next.push(folders[i])
+    for (i = 0; i < items.length; i++) if (!isUnder(items[i], path)) next.push(items[i])
     next.push(path)
   } else {
     // Untick: drop it, or split the listed ancestor that covers it.
     var cover = ""
-    for (i = 0; i < folders.length; i++) {
-      if (folders[i] === path || isUnder(path, folders[i])) cover = folders[i]
-      else next.push(folders[i])
+    for (i = 0; i < items.length; i++) {
+      if (items[i] === path || isUnder(path, items[i])) cover = items[i]
+      else next.push(items[i])
     }
     var parts = path.split("/")
     for (var depth = cover.split("/").length; depth < parts.length; depth++) {
@@ -370,30 +403,43 @@ function toggleFolder(selection, path, children) {
     }
   }
 
-  next.sort()
-  // Every root folder ticked again means everything, including folders added later.
+  // Everything in the root ticked again means everything, including what is added later.
   var roots = childPaths(children, "")
   var everything = roots.length > 0
   for (i = 0; i < roots.length && everything; i++) if (next.indexOf(roots[i]) < 0) everything = false
-  return everything ? { all: true, folders: [] } : { all: false, folders: next }
+  if (everything) return { all: true, folders: [], files: [] }
+  var out = { all: false, folders: [], files: [] }
+  next.sort()
+  for (i = 0; i < next.length; i++) (isFile[next[i]] === true ? out.files : out.folders).push(next[i])
+  return out
 }
 
 function sameSelection(a, b) {
   if (!a || !b || a.all !== b.all) return false
   if (a.all) return true
-  return a.folders.slice().sort().join("\n") === b.folders.slice().sort().join("\n")
+  function key(s) { return (s.folders || []).slice().sort().join("\n") + "\n\n" + (s.files || []).slice().sort().join("\n") }
+  return key(a) === key(b)
 }
 
 // The tree as a flat list of the rows that are showing, each with its depth.
-function visibleFolders(children, expanded) {
+// `more` maps a folder to the count of items it holds beyond its rows; an
+// open folder with such a count ends in a row that only carries `more`.
+function visibleFolders(children, expanded, more) {
   var out = []
   function walk(parent, depth) {
     var rows = children && children[parent] ? children[parent] : []
     for (var i = 0; i < rows.length && out.length < MAX_FOLDERS; i++) {
       var row = rows[i]
       var open = expanded && expanded[row.path] === true
-      out.push({ path: row.path, name: row.name, depth: depth, hasChildren: row.hasChildren, selectable: row.selectable, open: open })
+      out.push({
+        path: row.path, name: row.name, depth: depth, file: row.file === true, size: row.size || 0,
+        hasChildren: row.hasChildren, selectable: row.selectable, open: open, more: 0
+      })
       if (open) walk(row.path, depth + 1)
+    }
+    var hidden = more ? count(more[parent]) : 0
+    if (hidden > 0 && rows.length > 0) {
+      out.push({ path: "", name: "", depth: depth, file: false, size: 0, hasChildren: false, selectable: false, open: false, more: hidden })
     }
   }
   walk("", 0)

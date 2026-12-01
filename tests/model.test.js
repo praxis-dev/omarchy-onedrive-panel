@@ -113,7 +113,7 @@ test("time left", () => {
 
 const rows = (parent, names) => names.map(n => ({ path: parent ? parent + "/" + n : n, name: n, hasChildren: true, selectable: true }))
 const TREE = { "": rows("", ["Docs", "Pics", "Apps"]), "Docs": rows("Docs", ["Work", "Home", "Old"]), "Docs/Work": rows("Docs/Work", ["A", "B"]) }
-const ALL = { all: true, folders: [] }
+const ALL = { all: true, folders: [], files: [] }
 
 test("folder list is typed and bounded", () => {
   for (const raw of ["", "[]", "null", JSON.stringify({ ok: false }), JSON.stringify({ ok: true, parent: "../x" })]) assert.equal(Model.parseFolders(raw).ok, false)
@@ -132,7 +132,16 @@ test("folder list is typed and bounded", () => {
   assert.deepEqual(f.rows.map(r => r.name), ["Work", "<b>bold"])
   assert.deepEqual(f.folders, ["Docs/Work", "<b>bold"])
   const many = Array.from({ length: 900 }, (_, i) => ({ path: "f" + i, name: "f" + i }))
-  assert.equal(Model.parseFolders(JSON.stringify({ ok: true, parent: "", rows: many })).rows.length, 500)
+  const big = Model.parseFolders(JSON.stringify({ ok: true, parent: "", rows: many, more: 7 }))
+  assert.equal(big.rows.length, 500)
+  assert.equal(big.more, 407)
+  // Files carry a size and never open; folders carry neither.
+  const mixed = Model.parseFolders(JSON.stringify({
+    ok: true, parent: "", files: ["Docs/a.txt", "../x"],
+    rows: [{ path: "Docs", name: "Docs", hasChildren: true, size: 9 }, { path: "a.txt", name: "a.txt", file: true, size: 12, hasChildren: true }]
+  }))
+  assert.deepEqual(mixed.rows.map(r => [r.file, r.size, r.hasChildren]), [[false, 0, true], [true, 12, false]])
+  assert.deepEqual(mixed.files, ["Docs/a.txt"])
 })
 
 test("tick states", () => {
@@ -149,7 +158,7 @@ test("tick states", () => {
 test("ticking and unticking folders", () => {
   // Unticking one root folder from "everything" lists the others.
   let s = Model.toggleFolder(ALL, "Pics", TREE)
-  assert.deepEqual(s, { all: false, folders: ["Apps", "Docs"] })
+  assert.deepEqual(s, { all: false, folders: ["Apps", "Docs"], files: [] })
   // Unticking a nested folder splits its ticked ancestors into siblings.
   s = Model.toggleFolder(s, "Docs/Work/A", TREE)
   assert.deepEqual(s.folders, ["Apps", "Docs/Home", "Docs/Old", "Docs/Work/B"])
@@ -163,6 +172,30 @@ test("ticking and unticking folders", () => {
   assert.deepEqual(Model.toggleFolder(s, "Apps", TREE).folders, ["Docs"])
   assert.equal(Model.sameSelection({ all: false, folders: ["b", "a"] }, { all: false, folders: ["a", "b"] }), true)
   assert.equal(Model.sameSelection(ALL, { all: false, folders: [] }), false)
+  assert.equal(Model.sameSelection({ all: false, folders: ["a"], files: ["b"] }, { all: false, folders: ["a"] }), false)
+  assert.equal(Model.sameSelection({ all: false, folders: ["a"], files: [] }, { all: false, folders: ["a"] }), true)
+})
+
+test("ticking and unticking files", () => {
+  const file = (parent, n) => ({ path: parent ? parent + "/" + n : n, name: n, file: true, size: 1, hasChildren: false, selectable: true })
+  const tree = { "": rows("", ["Docs", "Pics"]).concat([file("", "top.txt")]), "Docs": rows("Docs", ["Work"]).concat([file("Docs", "a.txt"), file("Docs", "b.txt")]) }
+  const none = { all: false, folders: ["Pics"], files: [] }
+  // One file on its own.
+  let s = Model.toggleFolder(none, "Docs/a.txt", tree)
+  assert.deepEqual(s, { all: false, folders: ["Pics"], files: ["Docs/a.txt"] })
+  assert.equal(Model.checkState(s, "Docs/a.txt"), "checked")
+  assert.equal(Model.checkState(s, "Docs/b.txt"), "unchecked")
+  assert.equal(Model.checkState(s, "Docs"), "partial")
+  assert.deepEqual(Model.toggleFolder(s, "Docs/a.txt", tree), none)
+  // Ticking the folder takes over the files listed inside it.
+  s = Model.toggleFolder(s, "Docs", tree)
+  assert.deepEqual(s, { all: false, folders: ["Docs", "Pics"], files: [] })
+  // Unticking one file of a ticked folder keeps the folder's other contents.
+  s = Model.toggleFolder(s, "Docs/a.txt", tree)
+  assert.deepEqual(s, { all: false, folders: ["Docs/Work", "Pics"], files: ["Docs/b.txt"] })
+  // Every root item ticked is everything; unticking a root file lists the rest.
+  assert.deepEqual(Model.toggleFolder({ all: false, folders: ["Docs", "Pics"], files: [] }, "top.txt", tree), ALL)
+  assert.deepEqual(Model.toggleFolder(ALL, "top.txt", tree), { all: false, folders: ["Docs", "Pics"], files: [] })
 })
 
 test("visible tree rows", () => {
@@ -170,6 +203,8 @@ test("visible tree rows", () => {
   const open = Model.visibleFolders(TREE, { "Docs": true, "Docs/Work": true })
   assert.deepEqual(open.map(r => r.path + ":" + r.depth), ["Docs:0", "Docs/Work:1", "Docs/Work/A:2", "Docs/Work/B:2", "Docs/Home:1", "Docs/Old:1", "Pics:0", "Apps:0"])
   assert.equal(Model.visibleFolders({}, {}).length, 0)
+  const cut = Model.visibleFolders(TREE, { "Docs": true }, { "Docs": 12, "Pics": 3 })
+  assert.deepEqual(cut.map(r => r.more ? "+" + r.more + ":" + r.depth : r.path), ["Docs", "Docs/Work", "Docs/Home", "Docs/Old", "+12:1", "Pics", "Apps"])
 })
 
 test("relative time and glyphs", () => {

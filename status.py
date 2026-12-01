@@ -310,7 +310,8 @@ def scope_folders(root):
     line = line.strip()
     if line == "" or line.startswith("#"):
       continue
-    rel = clean_relative(line[1:-2]) if line.startswith("/") and line.endswith("/*") else None
+    # "/Folder/*" is a folder; a bare "/Folder/file" is one file the panel listed.
+    rel = clean_relative(line[1:-2] if line.endswith("/*") else line[1:]) if line.startswith("/") else None
     if rel is None:
       return [root]  # Hand-written rules: no way to tell, so measure everything.
     folders.append(os.path.join(root, rel))
@@ -321,7 +322,12 @@ def scope_bytes(root):
   """Bytes on disk in the folders being synced; 0 if they could not be measured in time."""
   total = 0
   for folder in scope_folders(root):
-    if os.path.isdir(folder):
+    if os.path.isfile(folder):
+      try:
+        total += os.path.getsize(folder)
+      except OSError:
+        pass
+    elif os.path.isdir(folder):
       size = local_bytes(folder)
       if size <= 0 and has_files(folder):
         return 0

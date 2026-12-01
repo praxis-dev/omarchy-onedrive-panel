@@ -1,13 +1,15 @@
-"""Choose which OneDrive folders are kept on this computer.
+"""Choose which OneDrive folders and files are kept on this computer.
 
-`list [folder]` prints the subfolders of a folder (the sync root by default)
-and the current selection. `apply <json>` writes the selection to the client's
-`sync_list` file and restarts the client with the resync it requires after any
-filter change. Nothing here deletes or downloads files itself.
+`list [folder]` prints what a folder holds in OneDrive (the drive root by
+default), read from OneDrive itself so that nothing has to exist on this
+computer to be offered, and the current selection. `apply <json>` writes the
+selection to the client's `sync_list` file and restarts the client with the
+resync it requires after any filter change. Nothing here deletes or downloads
+files itself.
 
-A selection is either everything (no `sync_list` file) or a list of folders;
-each listed folder is synced with all of its subfolders, and everything else
-stays in OneDrive only.
+A selection is either everything (no `sync_list` file) or a list of folders
+and files; each listed folder is synced with all of its subfolders, and
+everything else stays in OneDrive only.
 """
 
 import json
@@ -18,6 +20,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cloud
 import status
 
 MAX_ROWS = 500
@@ -44,19 +47,37 @@ def clean_folder(raw):
   return raw
 
 
+def clean_file(raw):
+  """A file path a sync_list rule can name, or None; one level deeper than a folder may be."""
+  if not isinstance(raw, str) or "/" not in raw:
+    return raw if clean_folder(raw) == raw else None
+  parent, _, name = raw.rpartition("/")
+  if clean_folder(parent) != parent or clean_folder(name) != name:
+    return None
+  return raw
+
+
 def parse_sync_list(text):
-  """(folders, custom): the folders a managed sync_list names, or custom=True if hand-written."""
+  """(folders, files, custom): what a managed sync_list names, or custom=True if hand-written."""
   folders = []
+  files = []
+  # Without the panel's header a bare path could be a hand-written folder rule.
+  managed = text.splitlines()[:1] == [HEADER]
   for line in text.splitlines():
     line = line.strip()
     if line == "" or line.startswith("#"):
       continue
-    path = clean_folder(line[1:-2]) if line.startswith("/") and line.endswith("/*") else None
+    if line.startswith("/") and line.endswith("/*"):
+      path = clean_folder(line[1:-2])
+      into = folders
+    else:
+      path = clean_file(line[1:]) if managed and line.startswith("/") else None
+      into = files
     if path is None:
-      return [], True
-    if path not in folders:
-      folders.append(path)
-  return folders, False
+      return [], [], True
+    if path not in into:
+      into.append(path)
+  return folders, files, False
 
 
 def normalize(paths):
@@ -73,8 +94,24 @@ def normalize(paths):
                 if not any(path.startswith(other + "/") for other in cleaned))
 
 
-def render_sync_list(folders):
-  return HEADER + "\n" + "".join("/%s/*\n" % path for path in folders)
+def normalize_files(paths, folders):
+  """Valid, unique, sorted files that no listed folder already covers; None if invalid."""
+  if paths is None:
+    return []
+  if not isinstance(paths, list) or len(paths) > MAX_RULES:
+    return None
+  cleaned = set()
+  for raw in paths:
+    path = clean_file(raw)
+    if path is None or path in folders:
+      return None
+    cleaned.add(path)
+  return sorted(path for path in cleaned
+                if not any(path.startswith(folder + "/") for folder in folders))
+
+
+def render_sync_list(folders, files=()):
+  return HEADER + "\n" + "".join("/%s/*\n" % path for path in folders) + "".join("/%s\n" % path for path in files)
 
 
 def sync_list_path():
@@ -82,56 +119,33 @@ def sync_list_path():
 
 
 def selection():
-  """(all, folders, custom) as currently configured."""
+  """(all, folders, files, custom) as currently configured."""
   try:
     text = sync_list_path().read_text(encoding="utf-8")
   except OSError:
-    return True, [], False
-  folders, custom = parse_sync_list(text)
+    return True, [], [], False
+  folders, files, custom = parse_sync_list(text)
   if custom:
-    return False, [], True
+    return False, [], [], True
   # A sync_list with no rules filters nothing.
-  return len(folders) == 0, folders, False
+  return len(folders) + len(files) == 0, folders, files, False
 
 
-def has_subdirs(path):
-  try:
-    with os.scandir(path) as entries:
-      for entry in entries:
-        try:
-          if entry.is_dir(follow_symlinks=False):
-            return True
-        except OSError:
-          continue
-  except OSError:
-    pass
-  return False
-
-
-def list_folders(root, parent):
-  """Rows for the subfolders of `parent` ("" is the sync root) that exist on this computer."""
-  base = os.path.join(root, parent) if parent else root
-  names = []
-  try:
-    with os.scandir(base) as entries:
-      for entry in entries:
-        try:
-          if entry.is_dir(follow_symlinks=False):
-            names.append(entry.name)
-        except OSError:
-          continue
-  except OSError:
-    return []
+def list_folders(parent, children=cloud.list_children):
+  """(rows, more): what `parent` ("" is the drive root) holds in OneDrive; raises cloud.CloudError."""
+  found = children(parent)
   rows = []
-  for name in sorted(names, key=str.casefold)[:MAX_ROWS]:
+  for name, is_file, size, has_children in found[:MAX_ROWS]:
     path = parent + "/" + name if parent else name
     rows.append({
       "path": path,
       "name": status.CONTROL.sub("", name)[:MAX_NAME_LEN],
-      "hasChildren": has_subdirs(os.path.join(base, name)),
-      "selectable": clean_folder(path) == path,
+      "file": is_file,
+      "size": size,
+      "hasChildren": has_children,
+      "selectable": (clean_file(path) if is_file else clean_folder(path)) == path,
     })
-  return rows
+  return rows, max(0, len(found) - MAX_ROWS)
 
 
 def restart_with_resync():
@@ -161,20 +175,23 @@ def restart_with_resync():
 
 
 def apply(request, restart=restart_with_resync):
-  """Write the selection {"all": bool, "folders": [...]} and restart the client."""
+  """Write the selection {"all": bool, "folders": [...], "files": [...]} and restart the client."""
   if not isinstance(request, dict):
     return {"ok": False, "error": "invalid-request"}
   everything = request.get("all") is True
   folders = [] if everything else normalize(request.get("folders"))
   if folders is None:
     return {"ok": False, "error": "invalid-folder"}
-  if not everything and not folders:
+  files = [] if everything else normalize_files(request.get("files"), folders)
+  if files is None:
+    return {"ok": False, "error": "invalid-file"}
+  if not everything and not folders and not files:
     return {"ok": False, "error": "nothing-selected"}
 
-  was_all, was_folders, custom = selection()
+  was_all, was_folders, was_files, custom = selection()
   if custom:
     return {"ok": False, "error": "custom-sync-list"}
-  if was_all == everything and sorted(was_folders) == folders:
+  if was_all == everything and sorted(was_folders) == folders and sorted(was_files) == files:
     return {"ok": True, "changed": False}
 
   path = sync_list_path()
@@ -190,7 +207,7 @@ def apply(request, restart=restart_with_resync):
       path.unlink(missing_ok=True)
     else:
       temp = path.with_name("sync_list.onedrive-panel.tmp")
-      temp.write_text(render_sync_list(folders), encoding="utf-8")
+      temp.write_text(render_sync_list(folders, files), encoding="utf-8")
       os.replace(temp, path)
   except OSError:
     return {"ok": False, "error": "write-failed"}
@@ -216,13 +233,20 @@ def main():
     if parent != "" and clean_folder(parent) is None:
       print(json.dumps({"ok": False, "error": "invalid-folder"}))
       sys.exit(2)
-    everything, folders, custom = selection()
+    everything, folders, files, custom = selection()
+    try:
+      rows, more = list_folders(parent)
+    except cloud.CloudError as error:
+      print(json.dumps({"ok": False, "error": error.code, "parent": parent}))
+      sys.exit(1)
     print(json.dumps({
       "ok": True,
       "parent": parent,
-      "rows": list_folders(status.sync_dir(), parent),
+      "rows": rows,
+      "more": more,
       "all": everything,
       "folders": folders,
+      "files": files,
       "custom": custom,
     }))
   elif command == "apply" and len(sys.argv) > 2:

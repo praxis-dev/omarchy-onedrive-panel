@@ -54,11 +54,15 @@ Item {
   // `selection` is what the client is using, `pending` what the boxes show.
   property var children: ({})
   property var expanded: ({})
-  property var selection: ({ all: true, folders: [] })
-  property var pending: ({ all: true, folders: [] })
+  property var selection: ({ all: true, folders: [], files: [] })
+  property var pending: ({ all: true, folders: [], files: [] })
+  // Items a very large folder holds beyond the rows listed, by folder.
+  property var more: ({})
+  // True when OneDrive could not be asked for the last folder that was opened.
+  property bool foldersUnavailable: false
   property bool customRules: false
   property var _folderQueue: []
-  readonly property var folderRows: Model.visibleFolders(children, expanded)
+  readonly property var folderRows: Model.visibleFolders(children, expanded, more)
   readonly property bool foldersDirty: !Model.sameSelection(selection, pending)
   readonly property bool applying: applyProcess.running
 
@@ -163,13 +167,18 @@ Item {
 
   function applyFolderList(raw) {
     var parsed = Model.parseFolders(raw)
+    foldersUnavailable = !parsed.ok
     if (!parsed.ok) return
     var next = ({})
     for (var key in children) next[key] = children[key]
     next[parsed.parent] = parsed.rows
     children = next
+    var counts = ({})
+    for (var folder in more) counts[folder] = more[folder]
+    counts[parsed.parent] = parsed.more
+    more = counts
     customRules = parsed.custom
-    var current = { all: parsed.all, folders: parsed.folders }
+    var current = { all: parsed.all, folders: parsed.folders, files: parsed.files }
     // Keep staged ticks unless the client's own selection moved underneath them.
     if (!Model.sameSelection(selection, current)) {
       selection = current
@@ -202,8 +211,8 @@ Item {
 
   function applyFolders() {
     if (!foldersDirty || applying || customRules) return
-    if (!pending.all && pending.folders.length === 0) {
-      lastError = tr("folders.none", "Tick at least one folder, or turn syncing off instead")
+    if (!pending.all && pending.folders.length === 0 && pending.files.length === 0) {
+      lastError = tr("folders.none", "Tick at least one folder or file, or turn syncing off instead")
       return
     }
     lastError = ""
@@ -297,7 +306,8 @@ Item {
     id: folderProcess
     stdout: StdioCollector { id: folderOut; waitForEnd: true }
     onExited: function(exitCode) {
-      if (exitCode === 0) root.applyFolderList(folderOut.text)
+      // A failed listing still prints why; either way the result decides what shows.
+      root.applyFolderList(folderOut.text)
       root._nextFolder()
     }
   }

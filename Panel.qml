@@ -469,6 +469,17 @@ Panel {
               }
             }
 
+            Text {
+              textFormat: Text.PlainText
+              visible: onedrive.foldersUnavailable
+              width: parent.width
+              text: strings.t("folders.unavailable")
+              color: root.urgent
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+
             Row {
               visible: onedrive.foldersDirty || onedrive.applying
               spacing: Style.space(8)
@@ -559,18 +570,20 @@ Panel {
     }
   }
 
-  // One folder in the tree: an arrow to open it, a tick box, and its name.
+  // One folder or file in the tree: an arrow to open a folder, a tick box, the
+  // name, and a file's size. A row with `more` only says how much is not listed.
   component FolderRow: Item {
     id: folderRow
     property var row: ({})
     readonly property string check: Model.checkState(onedrive.pending, row.path || "")
     readonly property bool locked: row.selectable === false || onedrive.customRules || onedrive.applying
+    readonly property bool note: (row.more || 0) > 0
 
     implicitHeight: Math.max(Style.space(26), folderName.implicitHeight + Style.space(8))
 
     Rectangle {
       anchors.fill: parent
-      visible: folderHover.containsMouse
+      visible: folderHover.containsMouse && !folderRow.note
       color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.08)
     }
 
@@ -578,7 +591,7 @@ Panel {
       id: folderHover
       anchors.fill: parent
       hoverEnabled: true
-      cursorShape: Qt.PointingHandCursor
+      cursorShape: folderRow.row.hasChildren ? Qt.PointingHandCursor : Qt.ArrowCursor
       // The name opens or closes the folder; the box alone changes the selection.
       onClicked: onedrive.toggleExpanded(folderRow.row)
     }
@@ -602,13 +615,14 @@ Panel {
         textFormat: Text.PlainText
         text: Model.checkGlyph(folderRow.check)
         color: root.foreground
-        opacity: folderRow.locked ? 0.4 : 1.0
+        opacity: folderRow.note ? 0.0 : (folderRow.locked ? 0.4 : 1.0)
         font.family: root.fontFamily
         font.pixelSize: Style.font.icon
 
         MouseArea {
           anchors.fill: parent
           anchors.margins: -Style.space(5)
+          enabled: !folderRow.note
           cursorShape: Qt.PointingHandCursor
           onClicked: onedrive.toggleFolder(folderRow.row)
         }
@@ -618,11 +632,22 @@ Panel {
         textFormat: Text.PlainText
         id: folderName
         Layout.fillWidth: true
-        text: folderRow.row.name || ""
-        color: folderRow.check === "unchecked" ? root.dim : root.foreground
+        text: folderRow.note
+          ? strings.t("folders.more").replace("%1", Commons.I18n.formatNumber(folderRow.row.more))
+          : (folderRow.row.name || "")
+        color: folderRow.note || folderRow.check === "unchecked" ? root.dim : root.foreground
         font.family: root.fontFamily
-        font.pixelSize: Style.font.body
+        font.pixelSize: folderRow.note ? Style.font.caption : Style.font.body
         elide: Text.ElideMiddle
+      }
+
+      Text {
+        textFormat: Text.PlainText
+        visible: folderRow.row.file === true
+        text: Model.formatBytes(folderRow.row.size || 0, Commons.I18n.formatNumber)
+        color: root.dim
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.caption
       }
     }
   }

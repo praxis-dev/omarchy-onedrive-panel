@@ -1,4 +1,6 @@
 import json
+import os
+import tempfile
 import sys
 import unittest
 from pathlib import Path
@@ -101,6 +103,27 @@ class StatusTest(unittest.TestCase):
     self.assertEqual(status.parse_pending("Microsoft OneDrive -> Local filesystem\n  No pending remote changes detected.\n"), 0)
     self.assertEqual(status.parse_pending("Approximate upload data: 1 KB (1024 bytes)"), -1)
     self.assertEqual(status.parse_pending("<b>Approximate download data: lots</b>"), -1)
+
+  def test_scope_counts_listed_folders_and_single_files(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      saved = os.environ.get("XDG_CONFIG_HOME")
+      os.environ["XDG_CONFIG_HOME"] = tmp
+      try:
+        root = os.path.join(tmp, "sync")
+        os.makedirs(os.path.join(root, "Docs"))
+        os.makedirs(os.path.join(root, "Pics"))
+        os.makedirs(os.path.join(tmp, "onedrive"))
+        for name, size in (("Docs/a.txt", 10), ("Pics/cat.jpg", 7), ("Pics/dog.jpg", 500)):
+          with open(os.path.join(root, name), "wb") as handle:
+            handle.write(b"x" * size)
+        with open(os.path.join(tmp, "onedrive", "sync_list"), "w") as handle:
+          handle.write("# header\n/Docs/*\n/Pics/cat.jpg\n/Pics/missing.jpg\n")
+        self.assertEqual(status.scope_bytes(root), 17)
+      finally:
+        if saved is None:
+          os.environ.pop("XDG_CONFIG_HOME", None)
+        else:
+          os.environ["XDG_CONFIG_HOME"] = saved
 
   def test_filtered(self):
     self.assertFalse(status.filtered(""))

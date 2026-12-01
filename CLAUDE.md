@@ -9,7 +9,8 @@ or file names from the author's drive) out of code, tests, and commits.
 - `Service.qml` — polls `status.py`, follows the client's journal live, runs commands
 - `Model.js` — pure parsing and labels; tested with `node --test`
 - `status.py` — reads systemd, the journal and the sync folder; prints JSON
-- `folders.py` — lists folders and writes the client's `sync_list`
+- `folders.py` — lists a folder's contents and writes the client's `sync_list`
+- `cloud.py` — reads folder contents from Microsoft Graph with the client's saved sign-in
 - `i18n/en.json` — every user-facing string
 
 ## Rules
@@ -20,6 +21,8 @@ or file names from the author's drive) out of code, tests, and commits.
 - QML and JS changes need `omarchy restart shell`; the Python helpers run fresh on each poll.
 - `journalctl --grep` with `-n` prints newest first.
 - Do not write test files into the user's real OneDrive folder without asking.
+- `cloud.py` only signs in and lists folders, talks only to Microsoft's hosts, changes nothing in OneDrive, and never prints a token or writes the refresh token.
+- Tests make no network requests; pass a fake `fetch` or `children`.
 
 ## Checks
 

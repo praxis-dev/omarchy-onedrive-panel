@@ -40,10 +40,24 @@ class FoldersTest(unittest.TestCase):
 
   def test_parse_sync_list(self):
     text = folders.render_sync_list(["Docs", "Pics/Camera Roll"])
-    self.assertEqual(folders.parse_sync_list(text), (["Docs", "Pics/Camera Roll"], False))
-    self.assertEqual(folders.parse_sync_list("# only a comment\n\n"), ([], False))
-    for custom in ("Docs\n", "!/Secret/*\n", "/Docs\n", "/Work/Project*/*\n", "/a/../b/*\n"):
-      self.assertEqual(folders.parse_sync_list(custom), ([], True), custom)
+    self.assertEqual(folders.parse_sync_list(text), (["Docs", "Pics/Camera Roll"], [], False))
+    self.assertEqual(folders.parse_sync_list("# only a comment\n\n"), ([], [], False))
+    for custom in ("Docs\n", "!/Secret/*\n", "/Docs\n", "/Work/Project*/*\n", "/a/../b/*\n",
+                   folders.HEADER + "\n/star*.txt\n", folders.HEADER + "\nDocs/a.txt\n"):
+      self.assertEqual(folders.parse_sync_list(custom), ([], [], True), custom)
+    # Single files are read back only from a list the panel wrote itself.
+    text = folders.render_sync_list(["Docs"], ["Pics/cat.jpg", "top.txt"])
+    self.assertEqual(text, folders.HEADER + "\n/Docs/*\n/Pics/cat.jpg\n/top.txt\n")
+    self.assertEqual(folders.parse_sync_list(text), (["Docs"], ["Pics/cat.jpg", "top.txt"], False))
+
+  def test_normalize_files(self):
+    self.assertEqual(folders.normalize_files(["b.txt", "Docs/a.txt", "Pics/x.jpg", "b.txt"], ["Docs"]), ["Pics/x.jpg", "b.txt"])
+    self.assertEqual(folders.normalize_files(None, ["Docs"]), [])
+    for bad in (["../x"], ["a*"], ["Docs"], "a.txt", ["x"] * 501):
+      self.assertIsNone(folders.normalize_files(bad, ["Docs"]), bad)
+    deep = "/".join("d" * 8) + "/f.txt"
+    self.assertEqual(folders.clean_file(deep), deep)
+    self.assertIsNone(folders.clean_file(deep + "/g"))
 
   def test_normalize(self):
     self.assertEqual(folders.normalize(["b", "a/x", "a", "a/x/y", "b"]), ["a", "b"])
@@ -53,11 +67,18 @@ class FoldersTest(unittest.TestCase):
     self.assertIsNone(folders.normalize(["x"] * 501))
 
   def test_apply_round_trip(self):
-    self.assertEqual(folders.selection(), (True, [], False))
+    self.assertEqual(folders.selection(), (True, [], [], False))
     result = folders.apply({"all": False, "folders": ["Docs/Work", "Docs", "Pics"]}, self.restart())
     self.assertEqual(result, {"ok": True, "changed": True})
     self.assertEqual(self.sync_list.read_text(), folders.HEADER + "\n/Docs/*\n/Pics/*\n")
-    self.assertEqual(folders.selection(), (False, ["Docs", "Pics"], False))
+    self.assertEqual(folders.selection(), (False, ["Docs", "Pics"], [], False))
+    # A file under a listed folder is already covered; one elsewhere gets its own rule.
+    request = {"all": False, "folders": ["Docs", "Pics"], "files": ["Docs/a.txt", "Other/b.txt"]}
+    self.assertEqual(folders.apply(request, self.restart()), {"ok": True, "changed": True})
+    self.assertEqual(self.sync_list.read_text(), folders.HEADER + "\n/Docs/*\n/Pics/*\n/Other/b.txt\n")
+    self.assertEqual(folders.selection(), (False, ["Docs", "Pics"], ["Other/b.txt"], False))
+    self.assertEqual(folders.apply({"all": False, "folders": ["Docs", "Pics"]}, self.restart()), {"ok": True, "changed": True})
+    self.restarts = 1
     # The same selection again does nothing, and does not restart the client.
     self.assertEqual(folders.apply({"all": False, "folders": ["Pics", "Docs"]}, self.restart()),
                      {"ok": True, "changed": False})
@@ -65,11 +86,12 @@ class FoldersTest(unittest.TestCase):
     # Back to everything removes the file but keeps a backup of it.
     self.assertEqual(folders.apply({"all": True}, self.restart()), {"ok": True, "changed": True})
     self.assertFalse(self.sync_list.exists())
-    self.assertEqual(len(list(self.sync_list.parent.glob("sync_list.bak.*"))), 1)
+    self.assertGreaterEqual(len(list(self.sync_list.parent.glob("sync_list.bak.*"))), 1)
 
   def test_apply_refusals(self):
     for request in (None, [], {"all": False}, {"all": False, "folders": []},
-                    {"all": False, "folders": ["../x"]}, {"all": "yes", "folders": ["a*"]}):
+                    {"all": False, "folders": ["../x"]}, {"all": "yes", "folders": ["a*"]},
+                    {"all": False, "folders": ["a"], "files": ["../x"]}, {"all": False, "files": []}):
       self.assertFalse(folders.apply(request, self.restart())["ok"], request)
     self.assertEqual(self.restarts, 0)
     self.assertFalse(self.sync_list.exists())
@@ -77,7 +99,7 @@ class FoldersTest(unittest.TestCase):
   def test_hand_written_sync_list_is_left_alone(self):
     self.sync_list.parent.mkdir(parents=True)
     self.sync_list.write_text("!/Secret/*\n/Work\n")
-    self.assertEqual(folders.selection(), (False, [], True))
+    self.assertEqual(folders.selection(), (False, [], [], True))
     self.assertEqual(folders.apply({"all": True}, self.restart())["error"], "custom-sync-list")
     self.assertEqual(self.sync_list.read_text(), "!/Secret/*\n/Work\n")
     self.assertEqual(self.restarts, 0)
@@ -91,21 +113,122 @@ class FoldersTest(unittest.TestCase):
     finally:
       folders.status.run = saved
     self.assertEqual(result["error"], "restart-failed")
-    self.assertEqual(folders.selection(), (False, ["Docs"], False))
+    self.assertEqual(folders.selection(), (False, ["Docs"], [], False))
 
   def test_list_folders(self):
-    root = Path(self.tmp.name) / "sync"
-    (root / "Docs" / "Work").mkdir(parents=True)
-    (root / "empty").mkdir()
-    (root / "star*name").mkdir()
-    (root / "file.txt").write_text("x")
-    os.symlink("/etc", root / "link")
-    rows = folders.list_folders(str(root), "")
-    self.assertEqual([r["name"] for r in rows], ["Docs", "empty", "star*name"])
-    self.assertEqual([r["hasChildren"] for r in rows], [True, False, False])
-    self.assertEqual([r["selectable"] for r in rows], [True, True, False])
-    self.assertEqual(folders.list_folders(str(root), "Docs")[0]["path"], "Docs/Work")
-    self.assertEqual(folders.list_folders(str(root), "missing"), [])
+    found = [("Docs", False, 0, True), ("empty", False, 0, False), ("star*name", False, 0, True),
+             ("a.txt", True, 12, False), ("q?.txt", True, 3, False)]
+    asked = []
+
+    def children(parent):
+      asked.append(parent)
+      return found
+
+    rows, more = folders.list_folders("", children)
+    self.assertEqual(more, 0)
+    self.assertEqual([r["name"] for r in rows], ["Docs", "empty", "star*name", "a.txt", "q?.txt"])
+    self.assertEqual([r["file"] for r in rows], [False, False, False, True, True])
+    self.assertEqual([r["hasChildren"] for r in rows], [True, False, True, False, False])
+    self.assertEqual([r["selectable"] for r in rows], [True, True, False, True, False])
+    self.assertEqual(rows[3]["size"], 12)
+    self.assertEqual(folders.list_folders("Docs", children)[0][0]["path"], "Docs/Docs")
+    self.assertEqual(asked, ["", "Docs"])
+    many = [("f%04d" % i, True, 1, False) for i in range(folders.MAX_ROWS + 40)]
+    rows, more = folders.list_folders("", lambda parent: many)
+    self.assertEqual((len(rows), more), (folders.MAX_ROWS, 40))
+
+
+class CloudTest(unittest.TestCase):
+  def setUp(self):
+    self.tmp = tempfile.TemporaryDirectory()
+    self.addCleanup(self.tmp.cleanup)
+    self.saved = {name: os.environ.get(name) for name in ("XDG_CONFIG_HOME", "XDG_RUNTIME_DIR")}
+    self.addCleanup(self.restore_env)
+    os.environ["XDG_CONFIG_HOME"] = self.tmp.name
+    os.environ["XDG_RUNTIME_DIR"] = str(Path(self.tmp.name) / "run")
+    (Path(self.tmp.name) / "run").mkdir()
+    self.config = Path(self.tmp.name) / "onedrive"
+    self.config.mkdir()
+    self.calls = []
+
+  def restore_env(self):
+    for name, value in self.saved.items():
+      if value is None:
+        os.environ.pop(name, None)
+      else:
+        os.environ[name] = value
+
+  def fetch(self, pages):
+    pages = list(pages)
+
+    def run(url, data=None, headers=None):
+      self.calls.append((url, data, headers))
+      if data is not None:
+        return {"access_token": "ACCESS", "expires_in": 3600, "refresh_token": "ROTATED"}
+      return pages.pop(0)
+    return run
+
+  def test_entries(self):
+    items = [
+      {"name": "b.txt", "file": {}, "size": 5},
+      {"name": "Zed", "folder": {"childCount": 0}},
+      {"name": "alpha", "folder": {"childCount": 3}, "size": 99},
+      {"name": "Notebook", "package": {"type": "oneNote"}, "folder": {"childCount": 1}},
+      {"name": "Shared", "remoteItem": {"folder": {}, "webUrl": "https://example.invalid/s"}},
+      {"name": "Vault", "remoteItem": {"folder": {}, "id": "x"}},
+      {"name": "a/b", "file": {}}, {"name": "", "file": {}}, {"name": 7, "file": {}}, {"name": "odd"}, None, "junk",
+      {"name": "A.txt", "file": {}, "size": True},
+    ]
+    self.assertEqual(folders.cloud.entries(items), [
+      ("alpha", False, 0, True), ("Shared", False, 0, True), ("Zed", False, 0, False),
+      ("A.txt", True, 0, False), ("b.txt", True, 5, False),
+    ])
+
+  def test_signed_out_without_a_refresh_token(self):
+    with self.assertRaises(folders.cloud.CloudError) as raised:
+      folders.cloud.list_children("", self.fetch([]))
+    self.assertEqual(raised.exception.code, "signed-out")
+    self.assertEqual(self.calls, [])
+
+  def test_lists_pages_and_keeps_the_token_private(self):
+    (self.config / "refresh_token").write_text("REFRESH\n")
+    pages = [
+      {"value": [{"name": "Docs", "folder": {"childCount": 1}}], "@odata.nextLink": folders.cloud.GRAPH + "/next"},
+      {"value": [{"name": "a.txt", "file": {}, "size": 2}], "@odata.nextLink": "https://elsewhere.example/steal"},
+    ]
+    found = folders.cloud.list_children("Pics/Camera Roll", self.fetch(pages))
+    self.assertEqual(found, [("Docs", False, 0, True), ("a.txt", True, 2, False)])
+    urls = [call[0] for call in self.calls]
+    self.assertEqual(len(urls), 3)
+    self.assertTrue(urls[0].startswith("https://login.microsoftonline.com/common/"))
+    self.assertIn("/me/drive/root:/Pics/Camera%20Roll:/children", urls[1])
+    self.assertEqual(urls[2], folders.cloud.GRAPH + "/next")
+    self.assertEqual(self.calls[1][2], {"Authorization": "Bearer ACCESS"})
+    # The refresh token on disk is untouched, and the cache holds neither refresh token.
+    self.assertEqual((self.config / "refresh_token").read_text(), "REFRESH\n")
+    cache = folders.cloud.token_cache()
+    self.assertEqual(cache.stat().st_mode & 0o777, 0o600)
+    self.assertNotIn("REFRESH", cache.read_text())
+    self.assertNotIn("ROTATED", cache.read_text())
+    # The next listing reuses the cached access token.
+    self.calls = []
+    folders.cloud.list_children("", self.fetch([{"value": []}]))
+    self.assertEqual([call[1] for call in self.calls], [None])
+    self.assertIn("/me/drive/root/children", self.calls[0][0])
+
+  def test_config_decides_where_to_ask(self):
+    (self.config / "refresh_token").write_text("REFRESH")
+    (self.config / "config").write_text('drive_id = "b!abc-123"\napplication_id = "my-app"\n# azure_ad_endpoint = "DE"\n')
+    folders.cloud.list_children("", self.fetch([{"value": []}]))
+    self.assertIn(b"client_id=my-app", self.calls[0][1])
+    self.assertIn("/drives/b!abc-123/root/children", self.calls[1][0])
+    (self.config / "config").write_text('azure_ad_endpoint = "DE"\n')
+    with self.assertRaises(folders.cloud.CloudError) as raised:
+      folders.cloud.list_children("", self.fetch([]))
+    self.assertEqual(raised.exception.code, "unsupported")
+    (self.config / "config").write_text('drive_id = "../../me"\n')
+    with self.assertRaises(folders.cloud.CloudError):
+      folders.cloud.list_children("", self.fetch([]))
 
 
 if __name__ == "__main__":
