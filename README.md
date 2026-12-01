@@ -26,6 +26,18 @@ drives the client through `systemctl`. It makes no network requests of its own.
 omarchy plugin add https://github.com/praxis-dev/omarchy-onedrive-panel --enable
 ```
 
+## Remove
+
+```bash
+omarchy plugin remove praxis-dev.onedrive-panel
+```
+
+That disables the plugin and deletes its folder. The `onedrive` client, its
+sign-in and your files are not touched. If you chose folders in the panel, the
+`sync_list` file it wrote stays in the client's config folder
+(`~/.config/onedrive/`); delete it and run the client once with `--resync` to
+sync everything again.
+
 ## Folder selection
 
 Ticking folders writes the client's `sync_list` file and restarts the client
