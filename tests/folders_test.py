@@ -17,12 +17,17 @@ class FoldersTest(unittest.TestCase):
     self.addCleanup(self.restore_env)
     self.sync_list = Path(self.tmp.name) / "onedrive" / "sync_list"
     self.restarts = 0
+    self.removals = []
 
   def restore_env(self):
     if self.old is None:
       os.environ.pop("XDG_CONFIG_HOME", None)
     else:
       os.environ["XDG_CONFIG_HOME"] = self.old
+
+  def remove(self, old, new, since):
+    self.removals.append((old, new))
+    return 3, True
 
   def restart(self, ok=True):
     def run():
@@ -68,23 +73,25 @@ class FoldersTest(unittest.TestCase):
 
   def test_apply_round_trip(self):
     self.assertEqual(folders.selection(), (True, [], [], False))
-    result = folders.apply({"all": False, "folders": ["Docs/Work", "Docs", "Pics"]}, self.restart())
-    self.assertEqual(result, {"ok": True, "changed": True})
+    result = folders.apply({"all": False, "folders": ["Docs/Work", "Docs", "Pics"]}, self.restart(), self.remove)
+    self.assertEqual(result, {"ok": True, "changed": True, "removed": 3, "leftover": False})
+    self.assertEqual(self.removals, [((True, [], []), (False, ["Docs", "Pics"], []))])
     self.assertEqual(self.sync_list.read_text(), folders.HEADER + "\n/Docs/*\n/Pics/*\n")
     self.assertEqual(folders.selection(), (False, ["Docs", "Pics"], [], False))
     # A file under a listed folder is already covered; one elsewhere gets its own rule.
     request = {"all": False, "folders": ["Docs", "Pics"], "files": ["Docs/a.txt", "Other/b.txt"]}
-    self.assertEqual(folders.apply(request, self.restart()), {"ok": True, "changed": True})
+    self.assertEqual(folders.apply(request, self.restart(), self.remove)["changed"], True)
     self.assertEqual(self.sync_list.read_text(), folders.HEADER + "\n/Docs/*\n/Pics/*\n/Other/b.txt\n")
     self.assertEqual(folders.selection(), (False, ["Docs", "Pics"], ["Other/b.txt"], False))
-    self.assertEqual(folders.apply({"all": False, "folders": ["Docs", "Pics"]}, self.restart()), {"ok": True, "changed": True})
+    self.assertEqual(folders.apply({"all": False, "folders": ["Docs", "Pics"]}, self.restart(), self.remove)["changed"], True)
+    self.assertEqual(self.removals[-1], ((False, ["Docs", "Pics"], ["Other/b.txt"]), (False, ["Docs", "Pics"], [])))
     self.restarts = 1
     # The same selection again does nothing, and does not restart the client.
-    self.assertEqual(folders.apply({"all": False, "folders": ["Pics", "Docs"]}, self.restart()),
+    self.assertEqual(folders.apply({"all": False, "folders": ["Pics", "Docs"]}, self.restart(), self.remove),
                      {"ok": True, "changed": False})
     self.assertEqual(self.restarts, 1)
     # Back to everything removes the file but keeps a backup of it.
-    self.assertEqual(folders.apply({"all": True}, self.restart()), {"ok": True, "changed": True})
+    self.assertEqual(folders.apply({"all": True}, self.restart(), self.remove)["changed"], True)
     self.assertFalse(self.sync_list.exists())
     self.assertGreaterEqual(len(list(self.sync_list.parent.glob("sync_list.bak.*"))), 1)
 
@@ -92,7 +99,7 @@ class FoldersTest(unittest.TestCase):
     for request in (None, [], {"all": False}, {"all": False, "folders": []},
                     {"all": False, "folders": ["../x"]}, {"all": "yes", "folders": ["a*"]},
                     {"all": False, "folders": ["a"], "files": ["../x"]}, {"all": False, "files": []}):
-      self.assertFalse(folders.apply(request, self.restart())["ok"], request)
+      self.assertFalse(folders.apply(request, self.restart(), self.remove)["ok"], request)
     self.assertEqual(self.restarts, 0)
     self.assertFalse(self.sync_list.exists())
 
@@ -100,20 +107,70 @@ class FoldersTest(unittest.TestCase):
     self.sync_list.parent.mkdir(parents=True)
     self.sync_list.write_text("!/Secret/*\n/Work\n")
     self.assertEqual(folders.selection(), (False, [], [], True))
-    self.assertEqual(folders.apply({"all": True}, self.restart())["error"], "custom-sync-list")
+    self.assertEqual(folders.apply({"all": True}, self.restart(), self.remove)["error"], "custom-sync-list")
     self.assertEqual(self.sync_list.read_text(), "!/Secret/*\n/Work\n")
     self.assertEqual(self.restarts, 0)
 
   def test_failed_restart_restores_the_selection(self):
-    folders.apply({"all": False, "folders": ["Docs"]}, self.restart())
+    folders.apply({"all": False, "folders": ["Docs"]}, self.restart(), self.remove)
     saved = folders.status.run
     folders.status.run = lambda command, timeout=5: (0, "")
     try:
-      result = folders.apply({"all": False, "folders": ["Pics"]}, self.restart(ok=False))
+      result = folders.apply({"all": False, "folders": ["Pics"]}, self.restart(ok=False), self.remove)
     finally:
       folders.status.run = saved
     self.assertEqual(result["error"], "restart-failed")
     self.assertEqual(folders.selection(), (False, ["Docs"], [], False))
+
+  def tree(self):
+    root = Path(self.tmp.name) / "sync"
+    for name in ("Docs/Work/a.txt", "Docs/Home/b.txt", "Docs/top.txt", "Pics/Cats/c.jpg", "Pics/d.jpg", "Mine/e.txt", "loose.txt"):
+      (root / name).parent.mkdir(parents=True, exist_ok=True)
+      (root / name).write_text("x")
+    os.symlink("/etc", root / "Docs" / "link")
+    return str(root)
+
+  def test_unticked_paths(self):
+    root = self.tree()
+    everything = (True, [], [])
+    # Nothing goes when everything is kept, or when nothing changed.
+    self.assertEqual(folders.unticked_paths(root, (False, ["Docs"], []), everything), [])
+    self.assertEqual(folders.unticked_paths(root, (False, ["Docs"], []), (False, ["Docs"], [])), [])
+    # A whole folder goes as one; what was never ticked is left alone.
+    self.assertEqual(folders.unticked_paths(root, (False, ["Docs", "Pics"], []), (False, ["Docs"], [])), ["Pics"])
+    # Narrowing a folder to a part of it takes its other contents, links as links.
+    self.assertEqual(folders.unticked_paths(root, (False, ["Docs"], []), (False, ["Docs/Work"], ["Docs/top.txt"])),
+                     ["Docs/Home", "Docs/link"])
+    # From everything to a list: all that is not listed.
+    self.assertEqual(folders.unticked_paths(root, everything, (False, ["Docs", "Pics/Cats"], ["loose.txt"])),
+                     ["Mine", "Pics/d.jpg"])
+    # A single file that was ticked on its own.
+    self.assertEqual(folders.unticked_paths(root, (False, ["Docs"], ["Pics/Cats/c.jpg", "Pics/d.jpg"]), (False, ["Docs"], ["Pics/d.jpg"])),
+                     ["Pics/Cats/c.jpg"])
+
+  def test_remove_unticked(self):
+    root = self.tree()
+    old, new = (False, ["Docs"], ["Pics/Cats/c.jpg"]), (False, ["Docs"], [])
+    moved = []
+
+    def trash(paths):
+      moved.extend(paths)
+      for path in paths:
+        os.remove(path)
+      return True
+
+    # Not before the client has dropped its record of what was synced.
+    self.assertEqual(folders.remove_unticked(old, new, 0, started=lambda since: False, trash=trash, root=root), (0, False))
+    self.assertEqual(moved, [])
+    self.assertEqual(folders.remove_unticked(old, new, 0, started=lambda since: True, trash=lambda paths: False, root=root), (0, False))
+    self.assertEqual(folders.remove_unticked(old, new, 0, started=lambda since: True, trash=trash, root=root), (1, True))
+    self.assertEqual(moved, [os.path.join(root, "Pics/Cats/c.jpg")])
+    # The folder that only led to it is gone; its neighbour with a file is not.
+    self.assertFalse(os.path.exists(os.path.join(root, "Pics/Cats")))
+    self.assertTrue(os.path.exists(os.path.join(root, "Pics/d.jpg")))
+    # Nothing to move needs no waiting, and odd roots are refused.
+    self.assertEqual(folders.remove_unticked(new, new, 0, started=lambda since: False, trash=trash, root=root), (0, True))
+    self.assertEqual(folders.remove_unticked(old, new, 0, started=lambda since: True, trash=trash, root="/"), (0, False))
 
   def test_list_folders(self):
     found = [("Docs", False, 0, True), ("empty", False, 0, False), ("star*name", False, 0, True),
@@ -174,13 +231,13 @@ class CloudTest(unittest.TestCase):
       {"name": "Zed", "folder": {"childCount": 0}},
       {"name": "alpha", "folder": {"childCount": 3}, "size": 99},
       {"name": "Notebook", "package": {"type": "oneNote"}, "folder": {"childCount": 1}},
-      {"name": "Shared", "remoteItem": {"folder": {}, "webUrl": "https://example.invalid/s"}},
+      {"name": "Shared", "remoteItem": {"folder": {}, "size": 40, "webUrl": "https://example.invalid/s"}},
       {"name": "Vault", "remoteItem": {"folder": {}, "id": "x"}},
       {"name": "a/b", "file": {}}, {"name": "", "file": {}}, {"name": 7, "file": {}}, {"name": "odd"}, None, "junk",
       {"name": "A.txt", "file": {}, "size": True},
     ]
     self.assertEqual(folders.cloud.entries(items), [
-      ("alpha", False, 0, True), ("Shared", False, 0, True), ("Zed", False, 0, False),
+      ("alpha", False, 99, True), ("Shared", False, 40, True), ("Zed", False, 0, False),
       ("A.txt", True, 0, False), ("b.txt", True, 5, False),
     ])
 

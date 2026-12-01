@@ -314,11 +314,14 @@ Item {
 
   Process {
     id: applyProcess
-    stdout: StdioCollector { waitForEnd: true }
+    stdout: StdioCollector { id: applyOut; waitForEnd: true }
     onExited: function(exitCode) {
       root.actionStatus = ""
-      if (exitCode === 0) root.selection = root.pending
-      else root.lastError = root.tr("folders.failed", "Could not change the folder selection")
+      if (exitCode !== 0) root.lastError = root.tr("folders.failed", "Could not change the folder selection")
+      else {
+        root.selection = root.pending
+        if (Model.applyLeftover(applyOut.text)) root.lastError = root.tr("folders.leftover", "The selection changed, but the unticked items could not be moved to the trash. They are still on this computer.")
+      }
       settleTimer.begin(6)
       root.refresh()
       root.refreshFolders()

@@ -169,22 +169,26 @@ def item_kind(item):
 
 
 def entries(items):
-  """(name, is_file, size, has_children) for each usable item, folders first, by name."""
+  """(name, is_file, size, has_children) for each usable item, folders first, by name.
+
+  A folder's size is everything inside it, as OneDrive reports it.
+  """
   out = []
   for item in items:
     kind = item_kind(item)
     name = item.get("name") if kind else None
     if not isinstance(name, str) or name == "" or "/" in name:
       continue
-    size = item.get("size")
-    size = size if isinstance(size, int) and not isinstance(size, bool) and size > 0 else 0
+    remote = item.get("remoteItem") if isinstance(item.get("remoteItem"), dict) else {}
+    size = item.get("size") or remote.get("size")
+    size = min(status.MAX_BYTES, size) if isinstance(size, int) and not isinstance(size, bool) and size > 0 else 0
     if kind == "file":
-      out.append((name, True, min(status.MAX_BYTES, size), False))
+      out.append((name, True, size, False))
     else:
       folder = item.get("folder") if isinstance(item.get("folder"), dict) else None
       count = folder.get("childCount") if folder else None
-      # A shared folder does not say how much it holds; let it be opened.
-      out.append((name, False, 0, count > 0 if isinstance(count, int) else True))
+      # A shared folder does not say how many items it holds; let it be opened.
+      out.append((name, False, size, count > 0 if isinstance(count, int) else True))
   out.sort(key=lambda entry: (entry[1], entry[0].casefold(), entry[0]))
   return out
 

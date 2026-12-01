@@ -4,8 +4,9 @@
 default), read from OneDrive itself so that nothing has to exist on this
 computer to be offered, and the current selection. `apply <json>` writes the
 selection to the client's `sync_list` file and restarts the client with the
-resync it requires after any filter change. Nothing here deletes or downloads
-files itself.
+resync it requires after any filter change. What was kept here and is no
+longer selected is then moved to the trash on this computer; it stays in
+OneDrive. Nothing here downloads files or changes OneDrive itself.
 
 A selection is either everything (no `sync_list` file) or a list of folders
 and files; each listed folder is synced with all of its subfolders, and
@@ -31,6 +32,8 @@ HEADER = "# Folders kept on this computer; managed by omarchy-onedrive-panel."
 # sync_list globs with "*" and "?" and negates with a leading "!" or "-", so
 # a folder whose name could be read as a pattern is not offered.
 UNSAFE = re.compile(r'[*?\[\]{}\\\x00-\x1f\x7f]')
+RESYNC_WAIT = 45
+TRASH_BATCH = 200
 DROPIN_NAME = "90-onedrive-panel-resync.conf"
 DROPIN = "[Service]\nExecStart=\nExecStart=/usr/bin/onedrive --monitor --resync --resync-auth\n"
 
@@ -148,6 +151,97 @@ def list_folders(parent, children=cloud.list_children):
   return rows, max(0, len(found) - MAX_ROWS)
 
 
+def covered(path, folders, files):
+  """True when the selection keeps `path` on this computer."""
+  return path in files or any(path == folder or path.startswith(folder + "/") for folder in folders)
+
+
+def holds(path, folders, files):
+  """True when something the selection names lies inside `path`."""
+  return any(item.startswith(path + "/") for item in list(folders) + list(files))
+
+
+def unticked_paths(root, old, new):
+  """What `old` kept under `root` and `new` does not, as paths relative to `root`.
+
+  `old` and `new` are (all, folders, files). A folder goes as a whole when
+  nothing in it is still selected; what was never selected is left alone.
+  """
+  if new[0]:
+    return []
+  found = []
+
+  def visit(rel):
+    try:
+      with os.scandir(os.path.join(root, rel) if rel else root) as listing:
+        entries = sorted(listing, key=lambda entry: entry.name)
+    except OSError:
+      return
+    for entry in entries:
+      path = rel + "/" + entry.name if rel else entry.name
+      try:
+        is_dir = entry.is_dir(follow_symlinks=False)
+      except OSError:
+        continue
+      if covered(path, new[1], new[2]):
+        continue
+      if is_dir and holds(path, new[1], new[2]):
+        visit(path)
+      elif old[0] or covered(path, old[1], old[2]):
+        found.append(path)
+      elif is_dir and holds(path, old[1], old[2]):
+        visit(path)
+
+  visit("")
+  return found
+
+
+def resync_started(since):
+  """True once the client, started after `since`, has dropped its record of what was synced.
+
+  From then on it knows the unticked items only as excluded paths, so taking
+  them off this computer cannot be read as a deletion to repeat in OneDrive.
+  """
+  for _ in range(RESYNC_WAIT):
+    code, out = status.run(["journalctl", "--user", "-u", status.UNIT, "--since", "@%d" % int(since),
+                            "--grep", status.RESYNC, "-n", "1", "-o", "cat"], timeout=10)
+    if code == 0 and status.RESYNC in out:
+      return True
+    time.sleep(1)
+  return False
+
+
+def move_to_trash(paths):
+  """Move absolute paths to the desktop trash; True if every one went."""
+  for start in range(0, len(paths), TRASH_BATCH):
+    code, _ = status.run(["gio", "trash", "--"] + paths[start:start + TRASH_BATCH], timeout=300)
+    if code != 0:
+      return False
+  return True
+
+
+def remove_unticked(old, new, since, started=resync_started, trash=move_to_trash, root=None):
+  """Take what was just unticked off this computer. (items moved, all moved)."""
+  root = root or status.sync_dir()
+  if root in ("/", str(Path.home())) or not os.path.isdir(root):
+    return 0, False
+  paths = unticked_paths(root, old, new)
+  if not paths:
+    return 0, True
+  if not started(since) or not trash([os.path.join(root, path) for path in paths]):
+    return 0, False
+  # Folders that only led to what was moved are left empty; take those too.
+  for path in paths:
+    parent = os.path.dirname(path)
+    while parent and not covered(parent, new[1], new[2]) and not holds(parent, new[1], new[2]):
+      try:
+        os.rmdir(os.path.join(root, parent))
+      except OSError:
+        break
+      parent = os.path.dirname(parent)
+  return len(paths), True
+
+
 def restart_with_resync():
   """Restart the client once with --resync; later restarts use the stock unit."""
   base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
@@ -174,7 +268,7 @@ def restart_with_resync():
   return code == 0
 
 
-def apply(request, restart=restart_with_resync):
+def apply(request, restart=restart_with_resync, remove=remove_unticked):
   """Write the selection {"all": bool, "folders": [...], "files": [...]} and restart the client."""
   if not isinstance(request, dict):
     return {"ok": False, "error": "invalid-request"}
@@ -212,6 +306,7 @@ def apply(request, restart=restart_with_resync):
   except OSError:
     return {"ok": False, "error": "write-failed"}
 
+  since = time.time()
   if not restart():
     # Put the old selection back so a plain start works again.
     try:
@@ -223,7 +318,8 @@ def apply(request, restart=restart_with_resync):
       pass
     status.run(["systemctl", "--user", "start", status.UNIT], timeout=90)
     return {"ok": False, "error": "restart-failed"}
-  return {"ok": True, "changed": True}
+  removed, clean = remove((was_all, was_folders, was_files), (everything, folders, files), since)
+  return {"ok": True, "changed": True, "removed": removed, "leftover": not clean}
 
 
 def main():

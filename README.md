@@ -8,8 +8,8 @@ A bar widget for the [Omarchy](https://omarchy.org/) shell that shows what the
 - Progress in files and bytes, with an estimate of the time left
 - Pause, resume, sync now, open the folder, recent activity
 - A checkbox tree of what your OneDrive holds, folders and files, to choose
-  what is kept on this computer; whatever is unticked stays in OneDrive only
-  and takes no space here
+  what is kept on this computer, each with its size; whatever is unticked
+  stays in OneDrive only
 
 The plugin reads local state (systemd, the journal, the sync folder) and
 drives the client through `systemctl`. Its one network request of its own is
@@ -53,9 +53,13 @@ access token in `$XDG_RUNTIME_DIR` only. The Microsoft national clouds
 Ticking folders or single files writes the client's `sync_list` file and
 restarts the client with `--resync`, which the client requires after any filter
 change. The drive is re-read (several minutes on a large drive); files already
-on disk are not downloaded again. Unticking stops syncing an item; the copy
-already on this computer is left where it is. A hand-written `sync_list` is
-left alone.
+on disk are not downloaded again. A hand-written `sync_list` is left alone.
+
+Unticking takes an item off this computer: once the client has restarted, the
+local copy is moved to the desktop trash (`gio trash`), so a change that had
+not been uploaded yet can still be recovered and the space is freed when the
+trash is emptied. The item stays in OneDrive. Only what was ticked before is
+moved; other things in the sync folder are left alone.
 
 ## Development
 

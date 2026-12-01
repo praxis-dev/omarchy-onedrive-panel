@@ -321,11 +321,21 @@ function parseFolders(raw) {
     if (path === "" || name === "" || path !== (parent === "" ? name : parent + "/" + name)) continue
     var file = row.file === true
     out.rows.push({
-      path: path, name: name, file: file, size: file ? count(row.size) : 0,
+      path: path, name: name, file: file, size: count(row.size),
       hasChildren: !file && row.hasChildren === true, selectable: row.selectable !== false
     })
   }
   return out
+}
+
+// True when the helper's `apply` output says unticked items are still on this computer.
+function applyLeftover(raw) {
+  try {
+    var parsed = JSON.parse(String(raw || ""))
+    return !!parsed && typeof parsed === "object" && parsed.ok === true && parsed.leftover === true
+  } catch (e) {
+    return false
+  }
 }
 
 function isUnder(path, ancestor) {
@@ -511,6 +521,7 @@ if (typeof module !== "undefined") {
     stepLabel: stepLabel,
     stepDetail: stepDetail,
     parseFolders: parseFolders,
+    applyLeftover: applyLeftover,
     checkState: checkState,
     checkGlyph: checkGlyph,
     toggleFolder: toggleFolder,

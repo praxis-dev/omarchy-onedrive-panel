@@ -140,8 +140,13 @@ test("folder list is typed and bounded", () => {
     ok: true, parent: "", files: ["Docs/a.txt", "../x"],
     rows: [{ path: "Docs", name: "Docs", hasChildren: true, size: 9 }, { path: "a.txt", name: "a.txt", file: true, size: 12, hasChildren: true }]
   }))
-  assert.deepEqual(mixed.rows.map(r => [r.file, r.size, r.hasChildren]), [[false, 0, true], [true, 12, false]])
+  assert.deepEqual(mixed.rows.map(r => [r.file, r.size, r.hasChildren]), [[false, 9, true], [true, 12, false]])
   assert.deepEqual(mixed.files, ["Docs/a.txt"])
+})
+
+test("apply result", () => {
+  assert.equal(Model.applyLeftover(JSON.stringify({ ok: true, changed: true, removed: 0, leftover: true })), true)
+  for (const raw of ["", "junk", "null", JSON.stringify({ ok: true, leftover: false }), JSON.stringify({ ok: false, leftover: true }), JSON.stringify({ ok: true, leftover: "yes" })]) assert.equal(Model.applyLeftover(raw), false)
 })
 
 test("tick states", () => {

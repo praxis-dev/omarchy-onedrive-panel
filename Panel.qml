@@ -571,7 +571,7 @@ Panel {
   }
 
   // One folder or file in the tree: an arrow to open a folder, a tick box, the
-  // name, and a file's size. A row with `more` only says how much is not listed.
+  // name, and its size in OneDrive. A row with `more` only says how much is not listed.
   component FolderRow: Item {
     id: folderRow
     property var row: ({})
@@ -643,7 +643,7 @@ Panel {
 
       Text {
         textFormat: Text.PlainText
-        visible: folderRow.row.file === true
+        visible: !folderRow.note && (folderRow.row.file === true || (folderRow.row.size || 0) > 0)
         text: Model.formatBytes(folderRow.row.size || 0, Commons.I18n.formatNumber)
         color: root.dim
         font.family: root.fontFamily
