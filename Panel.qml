@@ -39,6 +39,7 @@ Panel {
     return new Date(ts * 1000).toLocaleTimeString(Qt.locale(Commons.I18n.formatLocale), Locale.ShortFormat)
   }
   readonly property string stateText: strings.t("state." + onedrive.syncState)
+  readonly property string stateNote: onedrive.syncState === "offline" || onedrive.syncState === "reconnecting" ? strings.t("note." + onedrive.syncState) : ""
   readonly property string lastSyncText: onedrive.lastSyncTs > 0
     ? strings.t("lastSync").arg(Model.relativeTime(onedrive.lastSyncTs, onedrive.nowTs, strings.t, Commons.I18n.formatNumber))
     : strings.t("neverSynced")
@@ -338,8 +339,8 @@ Panel {
             textFormat: Text.PlainText
             visible: text !== ""
             width: parent.width
-            text: onedrive.actionStatus !== "" ? onedrive.actionStatus : onedrive.lastError
-            color: onedrive.actionStatus === "" ? root.urgent : root.dim
+            text: onedrive.actionStatus !== "" ? onedrive.actionStatus : (onedrive.lastError !== "" ? onedrive.lastError : root.stateNote)
+            color: onedrive.actionStatus === "" && onedrive.lastError !== "" ? root.urgent : root.dim
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
             wrapMode: Text.WordWrap

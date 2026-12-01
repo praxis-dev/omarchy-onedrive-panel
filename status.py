@@ -12,7 +12,9 @@ import re
 import hashlib
 import shutil
 import subprocess
+import socket
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -26,6 +28,18 @@ SYNC_INITIAL = "Performing initial synchronisation"
 SYNC_DONE = "Sync with Microsoft OneDrive is complete"
 SYNC_PARTIAL = "Sync with Microsoft OneDrive has completed, however there are items that failed to sync"
 RETRYING = "Retrying the respective Microsoft Graph API call"
+# A lost connection is not a sync problem: the client keeps running and tries
+# again by itself, and says so when it gets through.
+NETWORK_DOWN = ("Cannot connect to the Microsoft OneDrive Service", "service is not reachable",
+                "service not reachable", "service has been interrupted")
+NETWORK_UP = ("Successfully reached the Microsoft OneDrive Service", "service has been restored")
+# The client reports an error as a heading line and the reason on the next one.
+ERROR_DETAIL = "Error Message:"
+HANDLE = re.compile(r"\s+on handle [0-9A-Fa-f]+\s*$")
+NETWORK_ERRORS = ("Could not resolve hostname", "Timeout was reached", "Could not connect to server",
+                  "Couldn't connect to server", "Couldn't resolve host")
+REACH_HOST = "graph.microsoft.com"
+REACH_TIMEOUT = 2
 
 ACTIONS = (
   ("Downloading file: ", "download"),
@@ -612,22 +626,39 @@ def summarize(entries, started_ts, running):
 
   state = "syncing"  # A fresh start is syncing until the journal says otherwise.
   error = ""
-  before = state  # The state an ERROR line interrupted, to go back to if the client recovers.
+  before = state  # The state an error or a lost connection interrupted, to go back to on recovery.
   recoverable = False
+  heading = False  # The last line was an error heading whose reason follows.
   for ts, message in entries:
     if ts < started_ts:
       continue
+    detail = error_detail(message) if heading else ""
+    heading = False
     if SYNC_START in message or SYNC_INITIAL in message:
       state, error, recoverable = "syncing", "", False
     elif SYNC_PARTIAL in message:
       state, error, recoverable = "error", "Some items failed to sync", False
     elif SYNC_DONE in message:
       state, error, recoverable = "synced", "", False
+    elif any(mark in message for mark in NETWORK_DOWN):
+      if not recoverable:
+        before = state
+      state, error, recoverable = "offline", "", True
+    elif state == "offline" and any(mark in message for mark in NETWORK_UP):
+      state, error, recoverable = before, "", False
     elif "ERROR" in message:
+      heading = message.endswith(":")
+      if state == "offline" and heading:
+        continue  # The client's own report of the lost connection.
       if not recoverable:
         before = state
       state, recoverable = "error", True
       error = CONTROL.sub(" ", message)[:MAX_ERROR_LEN]
+    elif detail:
+      if state == "error" and any(mark in detail for mark in NETWORK_ERRORS):
+        state, error = "offline", ""
+      elif state == "error":
+        error = detail[:MAX_ERROR_LEN]
     elif recoverable and (RETRYING in message or completed(message)):
       # A dropped connection is retried by the client itself; once it says so,
       # or a transfer finishes afterwards, the error is over.
@@ -639,6 +670,29 @@ def summarize(entries, started_ts, running):
       # after a finished cycle that is still fresh means it is working.
       state = "syncing" if ts >= now() - 20 else "synced"
   return state, last_sync, error
+
+
+def error_detail(message):
+  """The reason on the line after an error heading, without the client's internals."""
+  if ERROR_DETAIL not in message:
+    return ""
+  return HANDLE.sub("", CONTROL.sub(" ", message.split(ERROR_DETAIL, 1)[1]).strip())
+
+
+def reachable(resolve=socket.getaddrinfo, timeout=REACH_TIMEOUT):
+  """True when OneDrive's host name resolves: the connection is back."""
+  found = []
+
+  def look():
+    try:
+      found.append(bool(resolve(REACH_HOST, 443)))
+    except OSError:
+      found.append(False)
+
+  thread = threading.Thread(target=look, daemon=True)
+  thread.start()
+  thread.join(timeout)
+  return bool(found and found[0])
 
 
 def completed(message):
@@ -684,6 +738,8 @@ def main():
     state, last_sync, error = summarize(entries, unit["startedTs"], running)
     if unit["active"] == "failed":
       state, error = "error", error or "The sync service stopped with an error"
+    if state == "offline" and reachable():
+      state = "reconnecting"  # The network is back; the client has not tried again yet.
     activity = parse_activity(entries, root, limit)
     marks = milestones(unit["startedTs"])
     active = next((s for s in build_steps(marks, unit["startedTs"], running, 0, 0) if s["state"] == "active"), None)

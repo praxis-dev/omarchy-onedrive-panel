@@ -1,6 +1,7 @@
 var STATES = {
   "not-installed": true, "signed-out": true, "stopped": true,
-  "syncing": true, "synced": true, "error": true
+  "syncing": true, "synced": true, "error": true,
+  "offline": true, "reconnecting": true
 }
 var ACTIONS = { download: true, upload: true, "delete": true }
 var STEPS = { start: true, connect: true, list: true, download: true, watch: true, upload: true }
@@ -458,9 +459,9 @@ function visibleFolders(children, expanded, more) {
 
 function stateGlyph(state) {
   if (state === "synced") return GLYPHS.synced
-  if (state === "syncing") return GLYPHS.syncing
+  if (state === "syncing" || state === "reconnecting") return GLYPHS.syncing
   if (state === "error") return GLYPHS.error
-  if (state === "stopped" || state === "signed-out" || state === "not-installed") return GLYPHS.off
+  if (state === "stopped" || state === "offline" || state === "signed-out" || state === "not-installed") return GLYPHS.off
   return GLYPHS.cloud
 }
 

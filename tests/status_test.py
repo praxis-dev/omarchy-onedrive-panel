@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -203,6 +204,39 @@ class StatusTest(unittest.TestCase):
     self.assertEqual(status.summarize(e, 50, True)[0], "error")
     e.append((150, status.SYNC_DONE))
     self.assertEqual(status.summarize(e, 50, True), ("synced", 150, ""))
+
+  def test_summarize_treats_a_lost_connection_as_offline(self):
+    down = [(130, "Cannot connect to the Microsoft OneDrive Service - Network Connection Issue: Could not resolve hostname on handle 7F3D"),
+            (130, "ERROR: Microsoft OneDrive API returned an error with the following message:"),
+            (130, "Error Message:       Could not resolve hostname on handle 7F3D")]
+    e = [(100, status.SYNC_START), (120, status.SYNC_DONE)] + down
+    self.assertEqual(status.summarize(e, 50, True), ("offline", 120, ""))
+    e.append((131, "Microsoft OneDrive service is not reachable at this time. Will re-try on next sync attempt."))
+    self.assertEqual(status.summarize(e + down, 50, True), ("offline", 120, ""))
+    back = e + [(140, "Successfully reached the Microsoft OneDrive Service")]
+    self.assertEqual(status.summarize(back, 50, True), ("synced", 120, ""))
+    self.assertEqual(status.summarize(back + [(141, status.SYNC_START)], 50, True)[0], "syncing")
+    # A network failure reported only as an error is offline too.
+    only = [(100, status.SYNC_START), (120, status.SYNC_DONE)] + down[1:]
+    self.assertEqual(status.summarize(only, 50, True), ("offline", 120, ""))
+    # A different error while offline still shows.
+    self.assertEqual(status.summarize(e + [(150, "ERROR: Check your configuration")], 50, True)[0], "error")
+
+  def test_summarize_shows_the_reason_of_an_error(self):
+    e = [(100, status.SYNC_START),
+         (110, "ERROR: Microsoft OneDrive API returned an error with the following message:"),
+         (110, "Error Message:       HTTP request returned status code 507 on handle 7F3D480CF950")]
+    self.assertEqual(status.summarize(e, 50, True), ("error", 0, "HTTP request returned status code 507"))
+    # Without a reason the heading stays.
+    self.assertIn("returned an error", status.summarize(e[:2], 50, True)[2])
+
+  def test_reachable(self):
+    self.assertTrue(status.reachable(resolve=lambda host, port: [("x",)]))
+    self.assertFalse(status.reachable(resolve=lambda host, port: []))
+    def fail(host, port):
+      raise OSError("no network")
+    self.assertFalse(status.reachable(resolve=fail))
+    self.assertFalse(status.reachable(resolve=lambda host, port: time.sleep(1), timeout=0.05))
 
   def test_summarize_recovers_from_a_retried_error(self):
     curl = [(110, "ERROR: Encountered a std.net.curl.CurlException:"),

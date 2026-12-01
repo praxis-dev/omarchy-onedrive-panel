@@ -8,7 +8,7 @@ or file names from the author's drive) out of code, tests, and commits.
 - `Panel.qml` — the bar widget and its panel
 - `Service.qml` — polls `status.py`, follows the client's journal live, runs commands
 - `Model.js` — pure parsing and labels; tested with `node --test`
-- `status.py` — reads systemd, the journal and the sync folder; prints JSON
+- `status.py` — reads systemd, the journal and the sync folder; prints JSON. While the client is offline it also looks up OneDrive's host name to tell when the network is back
 - `folders.py` — lists a folder's contents and writes the client's `sync_list`
 - `cloud.py` — reads folder contents from Microsoft Graph with the client's saved sign-in
 - `i18n/en.json` — every user-facing string
