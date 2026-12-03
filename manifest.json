@@ -19,7 +19,7 @@
     "allowMultiple": false,
     "defaultSection": "right",
     "defaults": {
-      "refreshIntervalSec": 15,
+      "refreshIntervalSec": 60,
       "quotaLookup": true
     },
     "schema": [
@@ -30,7 +30,7 @@
         "min": 5,
         "max": 3600,
         "step": 5,
-        "defaultValue": 15
+        "defaultValue": 60
       },
       {
         "key": "quotaLookup",

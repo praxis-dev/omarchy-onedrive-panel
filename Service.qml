@@ -42,7 +42,7 @@ Item {
   readonly property bool active: _desired === -1 ? running : (_desired === 1)
   readonly property bool busy: controlProcess.running
 
-  readonly property int refreshIntervalSec: intSetting("refreshIntervalSec", 15, 5, 3600)
+  readonly property int refreshIntervalSec: intSetting("refreshIntervalSec", 60, 5, 3600)
   // Lets the helper ask the client for the drive's used space (a network request).
   readonly property bool quotaLookup: !settings || settings.quotaLookup !== false
   readonly property string pluginDir: String(Qt.resolvedUrl(".")).replace(/^file:\/\//, "").replace(/\/+$/, "")
