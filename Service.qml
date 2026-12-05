@@ -229,7 +229,13 @@ Item {
 
   function openItem(row) {
     if (!row || !row.path) return
-    Quickshell.execDetached(["uwsm-app", "--", "nautilus", "--select", Model.fileUri(row.path)])
+    // Asked of whichever file manager is installed (Nautilus, or Files from
+    // Omarchy 4.6), over the interface they share, not of one by name.
+    Quickshell.execDetached(["gdbus", "call", "--session",
+      "--dest", "org.freedesktop.FileManager1",
+      "--object-path", "/org/freedesktop/FileManager1",
+      "--method", "org.freedesktop.FileManager1.ShowItems",
+      JSON.stringify([Model.fileUri(row.path)]), ""])
   }
 
   Timer {
